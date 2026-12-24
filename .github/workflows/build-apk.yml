@@ -46,23 +46,23 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           gradle assembleRelease --no-daemon --stacktrace
-          cp app/build/outputs/apk/release/app-release.apk ../OmalauncherMigrator-v1.1.0.apk
+          cp app/build/outputs/apk/release/app-release.apk ../OmalauncherMigrator-v1.2.0.apk
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: OmalauncherMigrator-APK
-          path: OmalauncherMigrator-v1.1.0.apk
+          path: OmalauncherMigrator-v1.2.0.apk
 
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="v1.1.0"
+          TAG="v1.2.0"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" OmalauncherMigrator-v1.1.0.apk --clobber
+            gh release upload "$TAG" OmalauncherMigrator-v1.2.0.apk --clobber
           else
-            gh release create "$TAG" OmalauncherMigrator-v1.1.0.apk \
-              --title "Omalauncher Migrator v1.1.0 (Alle Versionen)" \
-              --notes "Unterstützt jetzt alle Omalauncher-Versionen & Forks (SimonSchubert/omalauncher, MikeBrot/projekt-link, MikeBrot/omalauncher-extended-poco, beliebige GitHub-Repos & lokale APKs) mit Versionsauswahl und automatischer Kompatibilitäts-, Signatur- und Downgrade-Prüfung vor der Installation."
+            gh release create "$TAG" OmalauncherMigrator-v1.2.0.apk \
+              --title "Omalauncher Migrator v1.2.0 (Alle älteren & neueren Versionen)" \
+              --notes "Lädt bis zu 100 Releases live von GitHub (alle älteren Versionen ab v0.5.0 bis zu allen aktuellen und künftigen Releases) mit Versions-Suchfeld, Alle-Versionen-Ansicht sowie automatischer Kompatibilitäts-, Signatur- und Downgrade-Prüfung."
           fi

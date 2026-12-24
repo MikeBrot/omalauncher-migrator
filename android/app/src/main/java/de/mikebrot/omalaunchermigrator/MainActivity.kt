@@ -106,6 +106,8 @@ private fun MigratorApp() {
 
     var releases by remember { mutableStateOf<List<ReleaseAssetInfo>>(emptyList()) }
     var selectedRelease by remember { mutableStateOf<ReleaseAssetInfo?>(null) }
+    var releaseFilter by remember { mutableStateOf("") }
+    var showAllReleases by remember { mutableStateOf(false) }
     var releaseErr by remember { mutableStateOf("") }
     var loadingReleases by remember { mutableStateOf(false) }
 
@@ -333,9 +335,29 @@ private fun MigratorApp() {
             } else if (releaseErr.isNotBlank()) {
                 Text(releaseErr, fontSize = 12.sp, color = MigratorColors.Red)
             } else if (releases.isNotEmpty()) {
-                Text("Verfügbare Versionen (${releases.size}) — tippen zum Auswählen:", fontSize = 11.sp, color = MigratorColors.Muted)
+                val filtered = remember(releases, releaseFilter) {
+                    val q = releaseFilter.trim().lowercase()
+                    if (q.isBlank()) releases
+                    else releases.filter {
+                        it.tag.lowercase().contains(q) ||
+                            it.title.lowercase().contains(q) ||
+                            it.apkName.lowercase().contains(q) ||
+                            it.publishedAt.contains(q)
+                    }
+                }
+                val visible = if (showAllReleases || releaseFilter.isNotBlank()) filtered else filtered.take(6)
+
+                OutlinedTextField(
+                    value = releaseFilter,
+                    onValueChange = { releaseFilter = it },
+                    label = { Text("Version filtern (z. B. 1.22, 2.2, 0.9)...", fontSize = 12.sp) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(6.dp))
+                Text("Verfügbare Versionen (${filtered.size} von ${releases.size}) — tippen zum Auswählen:", fontSize = 11.sp, color = MigratorColors.Muted)
                 Spacer(Modifier.height(4.dp))
-                releases.take(10).forEach { rel ->
+                visible.forEach { rel ->
                     val isSel = selectedRelease == rel
                     Surface(
                         shape = RoundedCornerShape(10.dp),
@@ -371,6 +393,14 @@ private fun MigratorApp() {
                             }
                         }
                     }
+                }
+                if (filtered.size > 6 && releaseFilter.isBlank()) {
+                    Spacer(Modifier.height(6.dp))
+                    MBtn(
+                        text = if (showAllReleases) "Weniger anzeigen ▲" else "Alle ${filtered.size} Versionen anzeigen (inkl. ältere) ▼",
+                        color = MigratorColors.Accent,
+                        modifier = Modifier.fillMaxWidth()
+                    ) { showAllReleases = !showAllReleases }
                 }
             }
         }

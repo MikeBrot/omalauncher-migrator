@@ -209,7 +209,7 @@ object MigrationEngine {
         runCatching {
             val cleanRepo = repo.trim().removePrefix("https://github.com/").trim('/')
             if (!cleanRepo.contains("/")) error("Ungültiges Repository-Format (erwartet: owner/repo)")
-            val url = URL("https://api.github.com/repos/$cleanRepo/releases?per_page=20")
+            val url = URL("https://api.github.com/repos/$cleanRepo/releases?per_page=100")
             val conn = (url.openConnection() as HttpURLConnection).apply {
                 connectTimeout = 8000
                 readTimeout = 10000
