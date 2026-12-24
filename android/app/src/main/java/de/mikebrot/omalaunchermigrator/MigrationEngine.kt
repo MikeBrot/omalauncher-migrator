@@ -85,6 +85,42 @@ object MigrationEngine {
     const val CMD_EXPORT_WEB = "curl -fsSL https://raw.githubusercontent.com/MikeBrot/omalauncher-migrator/main/scripts/export-omalauncher.sh | bash"
     const val CMD_RESTORE_WEB = "curl -fsSL https://raw.githubusercontent.com/MikeBrot/omalauncher-migrator/main/scripts/restore-omalauncher.sh | bash"
 
+    fun currentAppVersion(context: Context): String {
+        return try {
+            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.packageManager.getPackageInfo(context.packageName, PackageManager.PackageInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                context.packageManager.getPackageInfo(context.packageName, 0)
+            }
+            info.versionName ?: "1.3.0"
+        } catch (_: Exception) {
+            "1.3.0"
+        }
+    }
+
+    fun compareVersions(v1: String, v2: String): Int {
+        val parts1 = v1.trim().removePrefix("v").removePrefix("V").split(Regex("[^0-9]+")).filter { it.isNotEmpty() }.map { it.toIntOrNull() ?: 0 }
+        val parts2 = v2.trim().removePrefix("v").removePrefix("V").split(Regex("[^0-9]+")).filter { it.isNotEmpty() }.map { it.toIntOrNull() ?: 0 }
+        val maxLen = maxOf(parts1.size, parts2.size)
+        for (i in 0 until maxLen) {
+            val a = parts1.getOrElse(i) { 0 }
+            val b = parts2.getOrElse(i) { 0 }
+            if (a != b) return a.compareTo(b)
+        }
+        return 0
+    }
+
+    suspend fun fetchLatestSingle(repo: String): ReleaseAssetInfo? {
+        return fetchAllReleases(repo).getOrNull()?.firstOrNull()
+    }
+
+    suspend fun checkSelfUpdate(context: Context): ReleaseAssetInfo? {
+        val latest = fetchLatestSingle(REPO_MIGRATOR) ?: return null
+        val cur = currentAppVersion(context)
+        return if (compareVersions(latest.tag, cur) > 0) latest else null
+    }
+
     fun deviceSummary(): String {
         val abi = Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown"
         return "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · $abi"

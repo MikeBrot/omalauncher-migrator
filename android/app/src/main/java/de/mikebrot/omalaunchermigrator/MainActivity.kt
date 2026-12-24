@@ -113,9 +113,14 @@ private fun MigratorApp() {
 
     var compatReport by remember { mutableStateOf<ApkCompatReport?>(null) }
     var verifiedBackup by remember { mutableStateOf<VerifiedBackup?>(null) }
+    var selfUpdate by remember { mutableStateOf<ReleaseAssetInfo?>(null) }
+    var omaLatest by remember { mutableStateOf<ReleaseAssetInfo?>(null) }
+    var plLatest by remember { mutableStateOf<ReleaseAssetInfo?>(null) }
+    var checkingUpdates by remember { mutableStateOf(false) }
     var downloading by remember { mutableStateOf(false) }
     var downloadProgress by remember { mutableFloatStateOf(0f) }
     var statusMsg by remember { mutableStateOf("Bereit — wähle beliebige Omalauncher-Version oder Fork") }
+    val appVer = remember { MigrationEngine.currentAppVersion(context) }
 
     fun currentRepo(): String = when (targetMode) {
         "official" -> MigrationEngine.REPO_OFFICIAL
@@ -151,6 +156,20 @@ private fun MigratorApp() {
             }
             loadingReleases = false
         }
+    }
+
+    fun checkAllUpdates() {
+        scope.launch {
+            checkingUpdates = true
+            selfUpdate = MigrationEngine.checkSelfUpdate(context)
+            omaLatest = MigrationEngine.fetchLatestSingle(MigrationEngine.REPO_OFFICIAL)
+            plLatest = MigrationEngine.fetchLatestSingle(MigrationEngine.REPO_PROJEKT_LINK)
+            checkingUpdates = false
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        checkAllUpdates()
     }
 
     LaunchedEffect(targetMode) {
@@ -249,15 +268,17 @@ private fun MigratorApp() {
         // Header & Live Device / Installed Status
         MCard(borderColor = MigratorColors.Accent) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("Omalauncher Migrator", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = MigratorColors.Foreground)
-                MBtn("Neu prüfen", MigratorColors.Accent) {
+                Column(Modifier.weight(1f)) {
+                    Text("Omalauncher Migrator v$appVer", fontSize = 19.sp, fontWeight = FontWeight.Bold, color = MigratorColors.Foreground)
+                    Text(MigrationEngine.deviceSummary(), fontSize = 11.sp, color = MigratorColors.Muted)
+                }
+                MBtn(if (checkingUpdates) "Prüfe..." else "Updates", MigratorColors.Accent, enabled = !checkingUpdates) {
                     refreshPackages()
                     loadReleases(currentRepo())
-                    statusMsg = "Status & Releases aktualisiert"
+                    checkAllUpdates()
+                    statusMsg = "Suche nach Updates für Migrator & Launcher..."
                 }
             }
-            Spacer(Modifier.height(4.dp))
-            Text(MigrationEngine.deviceSummary(), fontSize = 11.sp, color = MigratorColors.Muted)
             Spacer(Modifier.height(6.dp))
             Text(
                 text = if (omaInfo.installed) {
@@ -279,6 +300,103 @@ private fun MigratorApp() {
             )
             Spacer(Modifier.height(6.dp))
             Text(text = statusMsg, fontSize = 12.sp, color = MigratorColors.Accent)
+        }
+
+        // Update-Center (Self-Update & Launcher-Updates)
+        val su = selfUpdate
+        val omaUpdateAvail = omaInfo.installed && omaLatest != null && MigrationEngine.compareVersions(omaLatest!!.tag, omaInfo.versionName) > 0
+        val plUpdateAvail = plInfo.installed && plLatest != null && MigrationEngine.compareVersions(plLatest!!.tag, plInfo.versionName) > 0
+        if (su != null || omaUpdateAvail || plUpdateAvail) {
+            MCard(borderColor = MigratorColors.Green) {
+                Text("VERFÜGBARE UPDATES", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = MigratorColors.Green)
+                Spacer(Modifier.height(6.dp))
+                if (su != null) {
+                    Text("Migrator Update: v$appVer → ${su.tag}", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = MigratorColors.Foreground)
+                    Spacer(Modifier.height(4.dp))
+                    MBtn(
+                        text = if (downloading) "Lade Update (${(downloadProgress * 100).toInt()}%)..." else "Migrator auf ${su.tag} aktualisieren",
+                        color = MigratorColors.Green,
+                        modifier = Modifier.fillMaxWidth(),
+                        enabled = !downloading
+                    ) {
+                        scope.launch {
+                            downloading = true
+                            downloadProgress = 0f
+                            statusMsg = "Lade Migrator ${su.tag} herunter..."
+                            val dl = MigrationEngine.downloadApk(context, su) { p -> downloadProgress = p }
+                            downloading = false
+                            if (dl.isSuccess) {
+                                statusMsg = "Migrator Update bereit — starte Installer..."
+                                launchApkInstaller(dl.getOrThrow())
+                            } else {
+                                statusMsg = "Update-Fehler: ${dl.exceptionOrNull()?.message}"
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
+                if (omaUpdateAvail && omaLatest != null) {
+                    val target = omaLatest!!
+                    Text("Omalauncher: v${omaInfo.versionName} → ${target.tag}", fontSize = 13.sp, color = MigratorColors.Foreground)
+                    Spacer(Modifier.height(4.dp))
+                    MBtn(
+                        text = if (downloading) "Lade..." else "Omalauncher auf ${target.tag} updaten",
+                        color = MigratorColors.Accent,
+                        modifier = Modifier.fillMaxWidth(),
+                        enabled = !downloading
+                    ) {
+                        scope.launch {
+                            downloading = true
+                            downloadProgress = 0f
+                            statusMsg = "Lade Omalauncher ${target.tag}..."
+                            val dl = MigrationEngine.downloadApk(context, target) { p -> downloadProgress = p }
+                            downloading = false
+                            if (dl.isSuccess) {
+                                val f = dl.getOrThrow()
+                                val check = MigrationEngine.inspectApkCompatibility(context, f)
+                                compatReport = check
+                                statusMsg = check.summary
+                                if (check.valid && check.sdkCompatible && !check.signatureMismatch && !check.isDowngrade) {
+                                    launchApkInstaller(f)
+                                }
+                            } else {
+                                statusMsg = "Download-Fehler: ${dl.exceptionOrNull()?.message}"
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                }
+                if (plUpdateAvail && plLatest != null) {
+                    val target = plLatest!!
+                    Text("Projekt Link: v${plInfo.versionName} → ${target.tag}", fontSize = 13.sp, color = MigratorColors.Foreground)
+                    Spacer(Modifier.height(4.dp))
+                    MBtn(
+                        text = if (downloading) "Lade..." else "Projekt Link auf ${target.tag} updaten",
+                        color = MigratorColors.Accent,
+                        modifier = Modifier.fillMaxWidth(),
+                        enabled = !downloading
+                    ) {
+                        scope.launch {
+                            downloading = true
+                            downloadProgress = 0f
+                            statusMsg = "Lade Projekt Link ${target.tag}..."
+                            val dl = MigrationEngine.downloadApk(context, target) { p -> downloadProgress = p }
+                            downloading = false
+                            if (dl.isSuccess) {
+                                val f = dl.getOrThrow()
+                                val check = MigrationEngine.inspectApkCompatibility(context, f)
+                                compatReport = check
+                                statusMsg = check.summary
+                                if (check.valid && check.sdkCompatible && !check.signatureMismatch && !check.isDowngrade) {
+                                    launchApkInstaller(f)
+                                }
+                            } else {
+                                statusMsg = "Download-Fehler: ${dl.exceptionOrNull()?.message}"
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         // Quelle & Alle Versionen waehlen

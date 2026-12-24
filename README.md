@@ -13,7 +13,7 @@ Auf Android sind Play-Store-Apps mit dem privaten Schlüssel von Google Play sig
 
 ## Download
 
-Die fertig signierte Android-APK **`OmalauncherMigrator-v1.2.0.apk`** liegt direkt unter **[GitHub Releases](https://github.com/MikeBrot/omalauncher-migrator/releases)**. Sie lädt live alle älteren und zukünftigen Releases (bis zu 100 pro Repository, z. B. von v0.5.0 bis v2.2.0+) samt Versions-Filter für `SimonSchubert/omalauncher`, `MikeBrot/projekt-link`, `MikeBrot/omalauncher-extended-poco`, beliebige GitHub-Repos sowie lokale `.apk`-Dateien inklusive automatischer Kompatibilitäts-, Signatur- und Downgrade-Prüfung.
+Die fertig signierte Android-APK **`OmalauncherMigrator-v1.3.0.apk`** liegt direkt unter **[GitHub Releases](https://github.com/MikeBrot/omalauncher-migrator/releases)**. Sie enthält jetzt ein eingebautes Update-Center (Self-Update für den Migrator + automatische Update-Prüfung für installierte Omalauncher- und Projekt-Link-Versionen), lädt live alle älteren und zukünftigen Releases (bis zu 100 pro Repository) samt Versions-Filter und prüft vor jeder Installation automatisch Kompatibilität, Signatur und Downgrades.
 
 ## Schnellbefehle (Terminal)
 
