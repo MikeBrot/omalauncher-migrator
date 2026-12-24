@@ -46,23 +46,23 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           gradle assembleRelease --no-daemon --stacktrace
-          cp app/build/outputs/apk/release/app-release.apk ../OmalauncherMigrator-v1.4.0.apk
+          cp app/build/outputs/apk/release/app-release.apk ../OmalauncherMigrator-v1.5.0.apk
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: OmalauncherMigrator-APK
-          path: OmalauncherMigrator-v1.4.0.apk
+          path: OmalauncherMigrator-v1.5.0.apk
 
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="v1.4.0"
+          TAG="v1.5.0"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" OmalauncherMigrator-v1.4.0.apk --clobber
+            gh release upload "$TAG" OmalauncherMigrator-v1.5.0.apk --clobber
           else
-            gh release create "$TAG" OmalauncherMigrator-v1.4.0.apk \
-              --title "Omalauncher Migrator v1.4.0 (GitHub & Lokale APK Updates)" \
-              --notes "Neu in v1.4.0: Dauerhaft sichtbares Update-Center für GitHub-Updates (Migrator, Omalauncher, Projekt Link) sowie direkten 1-Klick-Check & Update aus beliebigen lokalen .apk-Dateien vom Gerät."
+            gh release create "$TAG" OmalauncherMigrator-v1.5.0.apk \
+              --title "Omalauncher Migrator v1.5.0 (Google Drive Backup & Restore)" \
+              --notes "Neu in v1.5.0: Backup direkt aus der App auf Google Drive sichern, Backups direkt aus Google Drive prüfen & lokal für den Restore kopieren, sowie --gdrive Unterstützung in export-omalauncher.sh und restore-omalauncher.sh."
           fi

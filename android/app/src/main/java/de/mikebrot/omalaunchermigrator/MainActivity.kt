@@ -113,6 +113,7 @@ private fun MigratorApp() {
 
     var compatReport by remember { mutableStateOf<ApkCompatReport?>(null) }
     var verifiedBackup by remember { mutableStateOf<VerifiedBackup?>(null) }
+    var verifiedBackupUri by remember { mutableStateOf<Uri?>(null) }
     var selfUpdate by remember { mutableStateOf<ReleaseAssetInfo?>(null) }
     var omaLatest by remember { mutableStateOf<ReleaseAssetInfo?>(null) }
     var plLatest by remember { mutableStateOf<ReleaseAssetInfo?>(null) }
@@ -186,6 +187,7 @@ private fun MigratorApp() {
                 statusMsg = "Prüfe $name..."
                 val v = MigrationEngine.verifyBackupArchive(context, uri, name)
                 verifiedBackup = v
+                verifiedBackupUri = if (v.ok) uri else null
                 statusMsg = if (v.ok) {
                     "Backup geprüft: ${v.widgetCount} Widgets, ${v.scriptCount} Skripte (${MigrationEngine.formatSize(v.sizeBytes)})"
                 } else {
@@ -599,8 +601,34 @@ private fun MigratorApp() {
                 Text("✕ ${bk.error}", fontSize = 12.sp, color = MigratorColors.Red)
             }
             Spacer(Modifier.height(8.dp))
-            MBtn("Migrations-Archiv prüfen (.tar.gz wählen)", MigratorColors.Accent, Modifier.fillMaxWidth()) {
+            MBtn("Backup prüfen (Lokal oder Google Drive wählen)", MigratorColors.Accent, Modifier.fillMaxWidth()) {
                 backupPicker.launch(arrayOf("*/*"))
+            }
+            if (bk?.ok == true && verifiedBackupUri != null) {
+                Spacer(Modifier.height(6.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    MBtn("Auf Google Drive sichern", MigratorColors.Green, Modifier.weight(1f)) {
+                        try {
+                            val share = Intent(Intent.ACTION_SEND).apply {
+                                type = "application/gzip"
+                                putExtra(Intent.EXTRA_STREAM, verifiedBackupUri)
+                                putExtra(Intent.EXTRA_SUBJECT, bk.fileName)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            context.startActivity(Intent.createChooser(share, "Backup auf Google Drive sichern"))
+                        } catch (e: Exception) {
+                            statusMsg = "Teilen fehlgeschlagen: ${e.message}"
+                        }
+                    }
+                    MBtn("Für Restore lokal kopieren", MigratorColors.Yellow, Modifier.weight(1f)) {
+                        val u = verifiedBackupUri ?: return@MBtn
+                        scope.launch {
+                            statusMsg = "Kopiere Backup nach Downloads/omalauncher-migration/..."
+                            val res = MigrationEngine.copyBackupToLocalDownloads(context, u)
+                            statusMsg = res.getOrElse { "Kopierfehler: ${it.message}" }
+                        }
+                    }
+                }
             }
         }
 

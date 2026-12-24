@@ -5,9 +5,12 @@ set -euo pipefail
 
 OUT_DIR="/sdcard/Download/omalauncher-migration"
 INCLUDE_SSH=0
+UPLOAD_GDRIVE=0
+GDRIVE_REMOTE="gdrive:Omalauncher Backup/migration"
 for arg in "$@"; do
   case "$arg" in
     --include-ssh) INCLUDE_SSH=1 ;;
+    --gdrive) UPLOAD_GDRIVE=1 ;;
   esac
 done
 
@@ -79,9 +82,16 @@ tar -czf "$ARCHIVE_DATED" -C "$STAGE" .
 cp -f "$ARCHIVE_DATED" "$ARCHIVE_LATEST"
 tar -tzf "$ARCHIVE_LATEST" >/dev/null
 
-SIZE_H="$(du -h "$ARCHIVE_LATEST" | awk '{print $1}')"
+SIZE_H="$(ls -lh "$ARCHIVE_LATEST" | awk '{print $5}')"
 echo ""
 echo "FERTIG! Migrations-Archiv erfolgreich erstellt und geprueft:"
 echo "  Datei:   $ARCHIVE_LATEST ($SIZE_H)"
 echo "  Widgets: $WIDGET_COUNT | Skripte: $SCRIPT_COUNT"
+
+if [ "$UPLOAD_GDRIVE" -eq 1 ] && command -v rclone >/dev/null 2>&1; then
+  echo "==> Lade Backup auf Google Drive hoch ($GDRIVE_REMOTE) ..."
+  rclone copy "$ARCHIVE_LATEST" "$GDRIVE_REMOTE/" --progress 2>/dev/null || rclone copy "$ARCHIVE_LATEST" "$GDRIVE_REMOTE/"
+  rclone copy "$ARCHIVE_DATED" "$GDRIVE_REMOTE/" 2>/dev/null || true
+  echo "OK: Auf Google Drive unter '$GDRIVE_REMOTE' gesichert!"
+fi
 echo "Wechsle jetzt in die App 'Omalauncher Migrator' fuer Schritt 2."

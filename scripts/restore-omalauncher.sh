@@ -2,7 +2,18 @@
 # Stellt ein Migrations-Archiv in der neuen GitHub Open-Source Omalauncher / Projekt Link Version wieder her.
 set -euo pipefail
 
-ARCHIVE="${1:-/sdcard/Download/omalauncher-migration/omalauncher-migration-latest.tar.gz}"
+OUT_DIR="/sdcard/Download/omalauncher-migration"
+GDRIVE_REMOTE="gdrive:Omalauncher Backup/migration"
+ARCHIVE="${OUT_DIR}/omalauncher-migration-latest.tar.gz"
+
+if [[ "${1:-}" == "--gdrive" ]]; then
+  mkdir -p "$OUT_DIR"
+  echo "==> Lade neuestes Migrations-Archiv von Google Drive ($GDRIVE_REMOTE) ..."
+  rclone copyto "${GDRIVE_REMOTE}/omalauncher-migration-latest.tar.gz" "$ARCHIVE"
+elif [[ -n "${1:-}" ]]; then
+  ARCHIVE="$1"
+fi
+
 if [ ! -f "$ARCHIVE" ]; then
   echo "FEHLER: Migrations-Archiv nicht gefunden: $ARCHIVE"
   echo "Verfuegbare Dateien in /sdcard/Download/omalauncher-migration:"

@@ -434,6 +434,39 @@ object MigrationEngine {
             }
         }
 
+    suspend fun copyBackupToLocalDownloads(context: Context, uri: Uri): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                ?: error("Backup-Datei konnte nicht gelesen werden")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val relPath = "${Environment.DIRECTORY_DOWNLOADS}/omalauncher-migration"
+                // Remove old omalauncher-migration-latest.tar.gz if present in MediaStore
+                try {
+                    context.contentResolver.delete(
+                        MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                        "${MediaStore.Downloads.DISPLAY_NAME}=? AND ${MediaStore.Downloads.RELATIVE_PATH} LIKE ?",
+                        arrayOf("omalauncher-migration-latest.tar.gz", "%omalauncher-migration%")
+                    )
+                } catch (_: Exception) {
+                }
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, "omalauncher-migration-latest.tar.gz")
+                    put(MediaStore.Downloads.MIME_TYPE, "application/gzip")
+                    put(MediaStore.Downloads.RELATIVE_PATH, relPath)
+                }
+                val outUri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    ?: error("Konnte Backup nicht in Downloads speichern")
+                context.contentResolver.openOutputStream(outUri)?.use { it.write(bytes) }
+            } else {
+                @Suppress("DEPRECATION")
+                val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "omalauncher-migration")
+                dir.mkdirs()
+                File(dir, "omalauncher-migration-latest.tar.gz").writeBytes(bytes)
+            }
+            "Lokal gespeichert unter Downloads/omalauncher-migration/omalauncher-migration-latest.tar.gz (${formatSize(bytes.size.toLong())})"
+        }
+    }
+
     suspend fun saveHelperScriptsToDownloads(context: Context): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val exportUrl = "https://raw.githubusercontent.com/$REPO_MIGRATOR/main/scripts/export-omalauncher.sh"
