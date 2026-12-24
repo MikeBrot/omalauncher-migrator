@@ -9,6 +9,7 @@ import android.os.Environment
 import android.provider.MediaStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
@@ -26,6 +27,7 @@ data class InstalledLauncherInfo(
     val installed: Boolean,
     val versionName: String = "",
     val versionCode: Long = 0L,
+    val certSha256: String = "",
     val certSha256Short: String = ""
 )
 
@@ -35,7 +37,24 @@ data class ReleaseAssetInfo(
     val title: String,
     val apkName: String,
     val apkUrl: String,
-    val apkSizeBytes: Long
+    val apkSizeBytes: Long,
+    val publishedAt: String = ""
+)
+
+data class ApkCompatReport(
+    val valid: Boolean,
+    val file: File,
+    val packageId: String = "",
+    val versionName: String = "",
+    val versionCode: Long = 0L,
+    val minSdk: Int = 0,
+    val certSha256: String = "",
+    val certSha256Short: String = "",
+    val sdkCompatible: Boolean = true,
+    val installedConflict: InstalledLauncherInfo? = null,
+    val signatureMismatch: Boolean = false,
+    val isDowngrade: Boolean = false,
+    val summary: String = ""
 )
 
 data class VerifiedBackup(
@@ -60,12 +79,16 @@ object MigrationEngine {
 
     const val REPO_OFFICIAL = "SimonSchubert/omalauncher"
     const val REPO_PROJEKT_LINK = "MikeBrot/projekt-link"
+    const val REPO_EXTENDED_POCO = "MikeBrot/omalauncher-extended-poco"
     const val REPO_MIGRATOR = "MikeBrot/omalauncher-migrator"
 
-    const val CMD_EXPORT_LOCAL = "bash /sdcard/Download/omalauncher-migration/export-omalauncher.sh"
     const val CMD_EXPORT_WEB = "curl -fsSL https://raw.githubusercontent.com/MikeBrot/omalauncher-migrator/main/scripts/export-omalauncher.sh | bash"
-    const val CMD_RESTORE_LOCAL = "bash /sdcard/Download/omalauncher-migration/restore-omalauncher.sh"
     const val CMD_RESTORE_WEB = "curl -fsSL https://raw.githubusercontent.com/MikeBrot/omalauncher-migrator/main/scripts/restore-omalauncher.sh | bash"
+
+    fun deviceSummary(): String {
+        val abi = Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown"
+        return "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · $abi"
+    }
 
     fun inspectPackage(context: Context, packageId: String): InstalledLauncherInfo {
         val pm = context.packageManager
@@ -94,15 +117,13 @@ object MigrationEngine {
                 @Suppress("DEPRECATION")
                 info.signatures?.firstOrNull()?.toByteArray()
             }
-            val shaShort = certBytes?.let { bytes ->
-                val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
-                digest.take(6).joinToString(":") { b -> String.format(Locale.US, "%02X", b) }
-            } ?: ""
+            val (shaFull, shaShort) = computeSha256(certBytes)
             InstalledLauncherInfo(
                 packageId = packageId,
                 installed = true,
                 versionName = info.versionName ?: "unbekannt",
                 versionCode = vCode,
+                certSha256 = shaFull,
                 certSha256Short = shaShort
             )
         } catch (_: Exception) {
@@ -110,49 +131,131 @@ object MigrationEngine {
         }
     }
 
-    suspend fun fetchLatestRelease(repo: String): Result<ReleaseAssetInfo> = withContext(Dispatchers.IO) {
+    fun inspectApkCompatibility(context: Context, apkFile: File): ApkCompatReport {
+        val pm = context.packageManager
+        return try {
+            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                PackageManager.GET_SIGNING_CERTIFICATES
+            } else {
+                @Suppress("DEPRECATION")
+                PackageManager.GET_SIGNATURES
+            }
+            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.PackageInfoFlags.of(flags.toLong()))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageArchiveInfo(apkFile.absolutePath, flags)
+            } ?: return ApkCompatReport(
+                valid = false,
+                file = apkFile,
+                summary = "APK konnte von Android nicht gelesen werden (beschädigt oder ungültiges Paket)"
+            )
+
+            val pkg = info.packageName ?: ""
+            val vName = info.versionName ?: "unbekannt"
+            val vCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                info.longVersionCode
+            } else {
+                @Suppress("DEPRECATION")
+                info.versionCode.toLong()
+            }
+            val minSdk = info.applicationInfo?.minSdkVersion ?: 0
+            val certBytes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                info.signingInfo?.apkContentsSigners?.firstOrNull()?.toByteArray()
+            } else {
+                @Suppress("DEPRECATION")
+                info.signatures?.firstOrNull()?.toByteArray()
+            }
+            val (shaFull, shaShort) = computeSha256(certBytes)
+            val sdkOk = minSdk <= Build.VERSION.SDK_INT
+
+            val installed = if (pkg.isNotBlank()) inspectPackage(context, pkg) else InstalledLauncherInfo(pkg, false)
+            val sigMismatch = installed.installed && installed.certSha256.isNotBlank() && shaFull.isNotBlank() && installed.certSha256 != shaFull
+            val downgrade = installed.installed && vCode > 0 && installed.versionCode > 0 && vCode < installed.versionCode
+
+            val summary = when {
+                !sdkOk -> "Nicht kompatibel: Benötigt mindestens Android API $minSdk (Gerät hat API ${Build.VERSION.SDK_INT})"
+                sigMismatch -> "Signatur-Konflikt: $pkg v${installed.versionName} ist mit anderem Schlüssel installiert — zuerst deinstallieren!"
+                downgrade -> "Downgrade erkannt: Installiert ist v${installed.versionName} (${installed.versionCode}), APK ist v$vName ($vCode) — zuerst deinstallieren!"
+                installed.installed -> "✓ Kompatibles direktes Update über $pkg v${installed.versionName}"
+                else -> "✓ Kompatible Neuinstallation ($pkg v$vName)"
+            }
+
+            ApkCompatReport(
+                valid = true,
+                file = apkFile,
+                packageId = pkg,
+                versionName = vName,
+                versionCode = vCode,
+                minSdk = minSdk,
+                certSha256 = shaFull,
+                certSha256Short = shaShort,
+                sdkCompatible = sdkOk,
+                installedConflict = if (installed.installed) installed else null,
+                signatureMismatch = sigMismatch,
+                isDowngrade = downgrade,
+                summary = summary
+            )
+        } catch (e: Exception) {
+            ApkCompatReport(
+                valid = false,
+                file = apkFile,
+                summary = "APK-Prüfung fehlgeschlagen: ${e.message}"
+            )
+        }
+    }
+
+    suspend fun fetchAllReleases(repo: String): Result<List<ReleaseAssetInfo>> = withContext(Dispatchers.IO) {
         runCatching {
-            val url = URL("https://api.github.com/repos/$repo/releases/latest")
+            val cleanRepo = repo.trim().removePrefix("https://github.com/").trim('/')
+            if (!cleanRepo.contains("/")) error("Ungültiges Repository-Format (erwartet: owner/repo)")
+            val url = URL("https://api.github.com/repos/$cleanRepo/releases?per_page=20")
             val conn = (url.openConnection() as HttpURLConnection).apply {
                 connectTimeout = 8000
                 readTimeout = 10000
                 requestMethod = "GET"
                 setRequestProperty("Accept", "application/vnd.github+json")
-                setRequestProperty("User-Agent", "OmalauncherMigrator/1.0")
+                setRequestProperty("User-Agent", "OmalauncherMigrator/1.1")
             }
             val code = conn.responseCode
             if (code !in 200..299) {
                 conn.disconnect()
-                error("GitHub API HTTP $code")
+                error("GitHub API HTTP $code für $cleanRepo")
             }
             val body = conn.inputStream.bufferedReader().use { it.readText() }
             conn.disconnect()
-            val j = JSONObject(body)
-            val tag = j.optString("tag_name", "")
-            val title = j.optString("name", tag)
-            val assets = j.optJSONArray("assets") ?: error("Keine Release-Dateien gefunden")
-            var chosenName = ""
-            var chosenUrl = ""
-            var chosenSize = 0L
-            for (i in 0 until assets.length()) {
-                val a = assets.getJSONObject(i)
-                val name = a.optString("name", "")
-                if (name.endsWith(".apk", ignoreCase = true)) {
-                    chosenName = name
-                    chosenUrl = a.optString("browser_download_url", "")
-                    chosenSize = a.optLong("size", 0L)
-                    if (!name.contains("debug", ignoreCase = true)) break
+
+            val arr = JSONArray(body)
+            val list = mutableListOf<ReleaseAssetInfo>()
+            for (i in 0 until arr.length()) {
+                val rel = arr.getJSONObject(i)
+                val tag = rel.optString("tag_name", "")
+                val title = rel.optString("name", tag).ifBlank { tag }
+                val pub = rel.optString("published_at", "").take(10)
+                val assets = rel.optJSONArray("assets") ?: continue
+                for (j in 0 until assets.length()) {
+                    val a = assets.getJSONObject(j)
+                    val name = a.optString("name", "")
+                    if (name.endsWith(".apk", ignoreCase = true)) {
+                        val dlUrl = a.optString("browser_download_url", "")
+                        if (dlUrl.isNotBlank()) {
+                            list.add(
+                                ReleaseAssetInfo(
+                                    repo = cleanRepo,
+                                    tag = tag,
+                                    title = title,
+                                    apkName = name,
+                                    apkUrl = dlUrl,
+                                    apkSizeBytes = a.optLong("size", 0L),
+                                    publishedAt = pub
+                                )
+                            )
+                        }
+                    }
                 }
             }
-            if (chosenUrl.isBlank()) error("Keine .apk Datei im Release $tag gefunden")
-            ReleaseAssetInfo(
-                repo = repo,
-                tag = tag,
-                title = title,
-                apkName = chosenName,
-                apkUrl = chosenUrl,
-                apkSizeBytes = chosenSize
-            )
+            if (list.isEmpty()) error("Keine .apk Releases in $cleanRepo gefunden")
+            list
         }
     }
 
@@ -162,12 +265,14 @@ object MigrationEngine {
         onProgress: (Float) -> Unit
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
-            val target = File(context.cacheDir, asset.apkName.ifBlank { "update.apk" })
+            val safeName = "${asset.repo.replace('/', '_')}_${asset.tag}_${asset.apkName}"
+                .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            val target = File(context.cacheDir, safeName)
             val conn = (URL(asset.apkUrl).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 15000
                 readTimeout = 30000
                 instanceFollowRedirects = true
-                setRequestProperty("User-Agent", "OmalauncherMigrator/1.0")
+                setRequestProperty("User-Agent", "OmalauncherMigrator/1.1")
             }
             val code = conn.responseCode
             if (code !in 200..299) {
@@ -194,6 +299,20 @@ object MigrationEngine {
             target
         }
     }
+
+    suspend fun copyLocalApkToCache(context: Context, uri: Uri, displayName: String): Result<File> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val safeName = displayName.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "local.apk" }
+                val target = File(context.cacheDir, safeName)
+                context.contentResolver.openInputStream(uri)?.use { ins ->
+                    FileOutputStream(target).use { out ->
+                        ins.copyTo(out)
+                    }
+                } ?: error("Lokale APK konnte nicht gelesen werden")
+                target
+            }
+        }
 
     suspend fun verifyBackupArchive(context: Context, uri: Uri, displayName: String): VerifiedBackup =
         withContext(Dispatchers.IO) {
@@ -291,11 +410,19 @@ object MigrationEngine {
         }
     }
 
+    private fun computeSha256(certBytes: ByteArray?): Pair<String, String> {
+        if (certBytes == null) return "" to ""
+        val digest = MessageDigest.getInstance("SHA-256").digest(certBytes)
+        val full = digest.joinToString(":") { b -> String.format(Locale.US, "%02X", b) }
+        val short = digest.take(6).joinToString(":") { b -> String.format(Locale.US, "%02X", b) }
+        return full to short
+    }
+
     private fun fetchTextBytes(urlStr: String): ByteArray {
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             connectTimeout = 8000
             readTimeout = 8000
-            setRequestProperty("User-Agent", "OmalauncherMigrator/1.0")
+            setRequestProperty("User-Agent", "OmalauncherMigrator/1.1")
         }
         val code = conn.responseCode
         if (code !in 200..299) {

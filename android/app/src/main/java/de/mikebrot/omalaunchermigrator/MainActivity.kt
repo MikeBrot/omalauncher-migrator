@@ -13,6 +13,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -31,6 +32,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
@@ -95,43 +97,65 @@ private fun MigratorApp() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var targetMode by remember { mutableStateOf("official") } // "official" or "projektlink"
+    // Sources: "official", "projektlink", "extended", "custom"
+    var targetMode by remember { mutableStateOf("official") }
+    var customRepo by remember { mutableStateOf("SimonSchubert/omalauncher") }
+
     var omaInfo by remember { mutableStateOf(MigrationEngine.inspectPackage(context, MigrationEngine.PKG_OMALAUNCHER)) }
     var plInfo by remember { mutableStateOf(MigrationEngine.inspectPackage(context, MigrationEngine.PKG_PROJEKT_LINK)) }
 
-    var releaseInfo by remember { mutableStateOf<ReleaseAssetInfo?>(null) }
+    var releases by remember { mutableStateOf<List<ReleaseAssetInfo>>(emptyList()) }
+    var selectedRelease by remember { mutableStateOf<ReleaseAssetInfo?>(null) }
     var releaseErr by remember { mutableStateOf("") }
-    var loadingRelease by remember { mutableStateOf(false) }
+    var loadingReleases by remember { mutableStateOf(false) }
 
+    var compatReport by remember { mutableStateOf<ApkCompatReport?>(null) }
     var verifiedBackup by remember { mutableStateOf<VerifiedBackup?>(null) }
     var downloading by remember { mutableStateOf(false) }
     var downloadProgress by remember { mutableFloatStateOf(0f) }
-    var statusMsg by remember { mutableStateOf("Bereit für die Migration von Play Store auf GitHub Open-Source") }
+    var statusMsg by remember { mutableStateOf("Bereit — wähle beliebige Omalauncher-Version oder Fork") }
+
+    fun currentRepo(): String = when (targetMode) {
+        "official" -> MigrationEngine.REPO_OFFICIAL
+        "projektlink" -> MigrationEngine.REPO_PROJEKT_LINK
+        "extended" -> MigrationEngine.REPO_EXTENDED_POCO
+        else -> customRepo.trim()
+    }
 
     fun refreshPackages() {
         omaInfo = MigrationEngine.inspectPackage(context, MigrationEngine.PKG_OMALAUNCHER)
         plInfo = MigrationEngine.inspectPackage(context, MigrationEngine.PKG_PROJEKT_LINK)
+        compatReport?.let { rep ->
+            if (rep.file.exists()) {
+                compatReport = MigrationEngine.inspectApkCompatibility(context, rep.file)
+            }
+        }
     }
 
-    fun loadTargetRelease(mode: String) {
-        val repo = if (mode == "official") MigrationEngine.REPO_OFFICIAL else MigrationEngine.REPO_PROJEKT_LINK
+    fun loadReleases(repo: String) {
         scope.launch {
-            loadingRelease = true
+            loadingReleases = true
             releaseErr = ""
-            val res = MigrationEngine.fetchLatestRelease(repo)
+            compatReport = null
+            val res = MigrationEngine.fetchAllReleases(repo)
             if (res.isSuccess) {
-                releaseInfo = res.getOrNull()
+                val list = res.getOrNull().orEmpty()
+                releases = list
+                selectedRelease = list.firstOrNull()
             } else {
-                releaseInfo = null
-                releaseErr = res.exceptionOrNull()?.message ?: "Release konnte nicht geladen werden"
+                releases = emptyList()
+                selectedRelease = null
+                releaseErr = res.exceptionOrNull()?.message ?: "Releases konnten nicht geladen werden"
             }
-            loadingRelease = false
+            loadingReleases = false
         }
     }
 
     LaunchedEffect(targetMode) {
         refreshPackages()
-        loadTargetRelease(targetMode)
+        if (targetMode != "custom") {
+            loadReleases(currentRepo())
+        }
     }
 
     val backupPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
@@ -145,6 +169,24 @@ private fun MigratorApp() {
                     "Backup geprüft: ${v.widgetCount} Widgets, ${v.scriptCount} Skripte (${MigrationEngine.formatSize(v.sizeBytes)})"
                 } else {
                     v.error
+                }
+            }
+        }
+    }
+
+    val localApkPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch {
+                val name = queryDisplayName(context, uri) ?: "lokale.apk"
+                statusMsg = "Prüfe lokale APK $name..."
+                val res = MigrationEngine.copyLocalApkToCache(context, uri, name)
+                if (res.isSuccess) {
+                    val file = res.getOrThrow()
+                    val rep = MigrationEngine.inspectApkCompatibility(context, file)
+                    compatReport = rep
+                    statusMsg = rep.summary
+                } else {
+                    statusMsg = "Fehler: ${res.exceptionOrNull()?.message}"
                 }
             }
         }
@@ -166,9 +208,9 @@ private fun MigratorApp() {
         }
     }
 
-    fun uninstallOmalauncher() {
+    fun uninstallPackage(pkg: String) {
         try {
-            val intent = Intent(Intent.ACTION_DELETE, Uri.parse("package:${MigrationEngine.PKG_OMALAUNCHER}")).apply {
+            val intent = Intent(Intent.ACTION_DELETE, Uri.parse("package:$pkg")).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(intent)
@@ -177,9 +219,9 @@ private fun MigratorApp() {
         }
     }
 
-    fun installDownloadedApk(file: File) {
+    fun launchApkInstaller(file: File) {
         if (!context.packageManager.canRequestPackageInstalls()) {
-            statusMsg = "Bitte einmal 'Aus dieser Quelle zulassen' aktivieren und danach erneut tippen"
+            statusMsg = "Bitte einmal 'Aus dieser Quelle zulassen' aktivieren und erneut tippen"
             val i = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}")).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
@@ -202,20 +244,22 @@ private fun MigratorApp() {
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Header & Live Installed Status
+        // Header & Live Device / Installed Status
         MCard(borderColor = MigratorColors.Accent) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text("Omalauncher Migrator", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = MigratorColors.Foreground)
                 MBtn("Neu prüfen", MigratorColors.Accent) {
                     refreshPackages()
-                    loadTargetRelease(targetMode)
-                    statusMsg = "Status aktualisiert"
+                    loadReleases(currentRepo())
+                    statusMsg = "Status & Releases aktualisiert"
                 }
             }
+            Spacer(Modifier.height(4.dp))
+            Text(MigrationEngine.deviceSummary(), fontSize = 11.sp, color = MigratorColors.Muted)
             Spacer(Modifier.height(6.dp))
             Text(
                 text = if (omaInfo.installed) {
-                    "dev.omalauncher: v${omaInfo.versionName} (Signatur ${omaInfo.certSha256Short})"
+                    "dev.omalauncher: v${omaInfo.versionName} (${omaInfo.versionCode}) · Sig ${omaInfo.certSha256Short}"
                 } else {
                     "dev.omalauncher: Nicht installiert"
                 },
@@ -224,7 +268,7 @@ private fun MigratorApp() {
             )
             Text(
                 text = if (plInfo.installed) {
-                    "de.projektlink.omalauncher: v${plInfo.versionName}"
+                    "de.projektlink.omalauncher: v${plInfo.versionName} (${plInfo.versionCode}) · Sig ${plInfo.certSha256Short}"
                 } else {
                     "de.projektlink.omalauncher: Nicht installiert"
                 },
@@ -235,13 +279,13 @@ private fun MigratorApp() {
             Text(text = statusMsg, fontSize = 12.sp, color = MigratorColors.Accent)
         }
 
-        // Ziel-Auswahl
+        // Quelle & Alle Versionen waehlen
         MCard {
-            Text("ZIEL-VERSION WÄHLEN", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = MigratorColors.Accent)
+            Text("QUELLE & VERSION WÄHLEN (ALLE VERSIONEN)", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = MigratorColors.Accent)
             Spacer(Modifier.height(8.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                 MBtn(
-                    text = if (targetMode == "official") "● Omalauncher FOSS" else "Omalauncher FOSS",
+                    text = if (targetMode == "official") "● Omalauncher" else "Omalauncher",
                     color = if (targetMode == "official") MigratorColors.Green else MigratorColors.Muted,
                     modifier = Modifier.weight(1f)
                 ) { targetMode = "official" }
@@ -251,24 +295,92 @@ private fun MigratorApp() {
                     modifier = Modifier.weight(1f)
                 ) { targetMode = "projektlink" }
             }
-            Spacer(Modifier.height(6.dp))
-            Text(
-                text = if (targetMode == "official") {
-                    "Ziel: Offizielles GitHub-Release (SimonSchubert/omalauncher, gleiche Paket-ID dev.omalauncher — Play-Store-Version muss in Schritt 2 vorher entfernt werden)."
-                } else {
-                    "Ziel: Projekt Link Launcher (MikeBrot/projekt-link, eigene Paket-ID — läuft direkt parallel neben der Play-Store-Version ohne Deinstallation)."
-                },
-                fontSize = 12.sp,
-                color = MigratorColors.Muted
-            )
+            Spacer(Modifier.height(5.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                MBtn(
+                    text = if (targetMode == "extended") "● Extended Poco" else "Extended Poco",
+                    color = if (targetMode == "extended") MigratorColors.Green else MigratorColors.Muted,
+                    modifier = Modifier.weight(1f)
+                ) { targetMode = "extended" }
+                MBtn(
+                    text = if (targetMode == "custom") "● Eigenes Repo/APK" else "Eigenes Repo/APK",
+                    color = if (targetMode == "custom") MigratorColors.Yellow else MigratorColors.Muted,
+                    modifier = Modifier.weight(1f)
+                ) { targetMode = "custom" }
+            }
+
+            if (targetMode == "custom") {
+                Spacer(Modifier.height(8.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = customRepo,
+                        onValueChange = { customRepo = it },
+                        label = { Text("GitHub owner/repo", fontSize = 12.sp) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    MBtn("Laden", MigratorColors.Accent) { loadReleases(customRepo) }
+                }
+                Spacer(Modifier.height(6.dp))
+                MBtn("Oder lokale .apk Datei vom Handy prüfen & installieren", MigratorColors.Yellow, Modifier.fillMaxWidth()) {
+                    localApkPicker.launch(arrayOf("application/vnd.android.package-archive", "*/*"))
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+            if (loadingReleases) {
+                Text("Lade alle Releases von ${currentRepo()}...", fontSize = 12.sp, color = MigratorColors.Muted)
+            } else if (releaseErr.isNotBlank()) {
+                Text(releaseErr, fontSize = 12.sp, color = MigratorColors.Red)
+            } else if (releases.isNotEmpty()) {
+                Text("Verfügbare Versionen (${releases.size}) — tippen zum Auswählen:", fontSize = 11.sp, color = MigratorColors.Muted)
+                Spacer(Modifier.height(4.dp))
+                releases.take(10).forEach { rel ->
+                    val isSel = selectedRelease == rel
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isSel) MigratorColors.Green.copy(alpha = 0.14f) else MigratorColors.Background,
+                        border = BorderStroke(1.dp, if (isSel) MigratorColors.Green else MigratorColors.Border),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 3.dp)
+                            .clickable {
+                                selectedRelease = rel
+                                compatReport = null
+                            }
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = "${if (isSel) "● " else "○ "}${rel.tag} · ${rel.apkName}",
+                                    fontSize = 12.sp,
+                                    fontWeight = if (isSel) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (isSel) MigratorColors.Green else MigratorColors.Foreground,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${rel.publishedAt} · ${MigrationEngine.formatSize(rel.apkSizeBytes)}",
+                                    fontSize = 11.sp,
+                                    color = MigratorColors.Muted
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
 
-        // Schritt 1: Export aus Play Store Version
+        // Schritt 1: Export aus beliebiger installierter Version
         MCard {
-            Text("SCHRITT 1: DATEN AUS PLAY STORE EXPORTIEREN", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = MigratorColors.Yellow)
+            Text("SCHRITT 1: DATEN AUS ALTER VERSION EXPORTIEREN", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = MigratorColors.Yellow)
             Spacer(Modifier.height(6.dp))
             Text(
-                text = "Starte im Terminal deiner Play-Store-Version den Export-Befehl. Er sichert Widgets, Assets, layout.toml, style.toml, Notizen und Hilfsskripte nach Downloads/omalauncher-migration/.",
+                text = "Führe im Terminal deiner bisherigen Omalauncher-Version (Play Store 1.22, FOSS, Extended oder Projekt Link) den Export-Befehl aus.",
                 fontSize = 12.sp,
                 color = MigratorColors.Foreground
             )
@@ -288,33 +400,33 @@ private fun MigratorApp() {
                 }
             }
             Spacer(Modifier.height(6.dp))
-            MBtn("Alten Omalauncher öffnen", MigratorColors.Muted, Modifier.fillMaxWidth(), enabled = omaInfo.installed) {
-                launchPackage(MigrationEngine.PKG_OMALAUNCHER)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                MBtn("Omalauncher öffnen", MigratorColors.Muted, Modifier.weight(1f), enabled = omaInfo.installed) {
+                    launchPackage(MigrationEngine.PKG_OMALAUNCHER)
+                }
+                MBtn("Projekt Link öffnen", MigratorColors.Muted, Modifier.weight(1f), enabled = plInfo.installed) {
+                    launchPackage(MigrationEngine.PKG_PROJEKT_LINK)
+                }
             }
         }
 
-        // Schritt 2: Backup pruefen & optional Play Store entfernen
+        // Schritt 2: Backup pruefen
         val bk = verifiedBackup
         MCard(borderColor = if (bk?.ok == true) MigratorColors.Green else MigratorColors.Border) {
-            Text("SCHRITT 2: BACKUP PRÜFEN & ALTE APP ENTFERNEN", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = if (bk?.ok == true) MigratorColors.Green else MigratorColors.Accent)
+            Text("SCHRITT 2: BACKUP-ARCHIV PRÜFEN", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = if (bk?.ok == true) MigratorColors.Green else MigratorColors.Accent)
             Spacer(Modifier.height(6.dp))
             if (bk == null) {
                 Text(
-                    text = "Wähle das erzeugte Archiv (Downloads/omalauncher-migration/omalauncher-migration-latest.tar.gz), um es vor der Deinstallation zu prüfen.",
+                    text = "Wähle Downloads/omalauncher-migration/omalauncher-migration-latest.tar.gz, um dein Backup vor dem Versionswechsel zu prüfen.",
                     fontSize = 12.sp,
                     color = MigratorColors.Muted
                 )
             } else if (bk.ok) {
-                Text("✓ Backup geprüft & vollständig (${bk.fileName})", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = MigratorColors.Green)
+                Text("✓ Backup geprüft (${bk.fileName})", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = MigratorColors.Green)
                 Text(
                     text = "Widgets: ${bk.widgetCount} · Skripte: ${bk.scriptCount} · Größe: ${MigrationEngine.formatSize(bk.sizeBytes)}",
                     fontSize = 12.sp,
                     color = MigratorColors.Foreground
-                )
-                Text(
-                    text = "Layout: ${if (bk.hasLayout) "Ja" else "Nein"} · Style: ${if (bk.hasStyle) "Ja" else "Nein"} · Assets: ${if (bk.hasAssets) "Ja" else "Nein"}",
-                    fontSize = 12.sp,
-                    color = MigratorColors.Muted
                 )
             } else {
                 Text("✕ ${bk.error}", fontSize = 12.sp, color = MigratorColors.Red)
@@ -323,71 +435,106 @@ private fun MigratorApp() {
             MBtn("Migrations-Archiv prüfen (.tar.gz wählen)", MigratorColors.Accent, Modifier.fillMaxWidth()) {
                 backupPicker.launch(arrayOf("*/*"))
             }
-            if (targetMode == "official" && omaInfo.installed) {
-                Spacer(Modifier.height(6.dp))
-                MBtn(
-                    text = if (bk?.ok == true) "Play Store Version (v${omaInfo.versionName}) deinstallieren" else "Erst Backup prüfen, dann deinstallieren",
-                    color = if (bk?.ok == true) MigratorColors.Red else MigratorColors.Muted,
-                    modifier = Modifier.fillMaxWidth(),
-                    enabled = bk?.ok == true
-                ) {
-                    uninstallOmalauncher()
-                }
-            }
         }
 
-        // Schritt 3: GitHub Open-Source Release laden & installieren
-        MCard {
-            Text("SCHRITT 3: GITHUB OPEN-SOURCE APK INSTALLIEREN", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = MigratorColors.Green)
-            Spacer(Modifier.height(6.dp))
-            val rel = releaseInfo
-            if (loadingRelease) {
-                Text("Lade neuestes GitHub Release...", fontSize = 12.sp, color = MigratorColors.Muted)
-            } else if (rel != null) {
-                Text("${rel.title} (${rel.tag})", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = MigratorColors.Foreground)
-                Text("${rel.apkName} · ${MigrationEngine.formatSize(rel.apkSizeBytes)}", fontSize = 12.sp, color = MigratorColors.Muted)
-            } else {
-                Text(releaseErr.ifBlank { "Kein Release geladen" }, fontSize = 12.sp, color = MigratorColors.Red)
+        // Schritt 3: Herunterladen, Kompatibilitaet & Signatur pruefen, ggf. Konflikt entfernen & installieren
+        val rep = compatReport
+        MCard(
+            borderColor = when {
+                rep == null -> MigratorColors.Border
+                !rep.valid || !rep.sdkCompatible -> MigratorColors.Red
+                rep.signatureMismatch || rep.isDowngrade -> MigratorColors.Yellow
+                else -> MigratorColors.Green
             }
+        ) {
+            Text("SCHRITT 3: APK LADEN, PRÜFEN & INSTALLIEREN", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = MigratorColors.Green)
+            Spacer(Modifier.height(6.dp))
             if (downloading) {
-                Spacer(Modifier.height(8.dp))
                 LinearProgressIndicator(
                     progress = { downloadProgress },
                     modifier = Modifier.fillMaxWidth().height(8.dp),
                     color = MigratorColors.Green,
                     trackColor = MigratorColors.CardSoft
                 )
+                Spacer(Modifier.height(6.dp))
             }
-            Spacer(Modifier.height(8.dp))
-            MBtn(
-                text = if (downloading) "Lade herunter (${(downloadProgress * 100).toInt()}%)..." else "GitHub APK laden & installieren",
-                color = MigratorColors.Green,
-                modifier = Modifier.fillMaxWidth(),
-                enabled = rel != null && !downloading
-            ) {
-                val r = rel ?: return@MBtn
-                scope.launch {
-                    downloading = true
-                    downloadProgress = 0f
-                    statusMsg = "Lade ${r.apkName} herunter..."
-                    val res = MigrationEngine.downloadApk(context, r) { p -> downloadProgress = p }
-                    downloading = false
-                    if (res.isSuccess) {
-                        statusMsg = "Download fertig — starte Android-Installer..."
-                        installDownloadedApk(res.getOrThrow())
-                    } else {
-                        statusMsg = "Download-Fehler: ${res.exceptionOrNull()?.message}"
+            selectedRelease?.let { rel ->
+                MBtn(
+                    text = if (downloading) "Lade ${rel.tag} (${(downloadProgress * 100).toInt()}%)..." else "Herunterladen & Prüfen: ${rel.tag} (${rel.apkName})",
+                    color = MigratorColors.Accent,
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !downloading
+                ) {
+                    scope.launch {
+                        downloading = true
+                        downloadProgress = 0f
+                        statusMsg = "Lade ${rel.apkName} (${rel.tag}) herunter..."
+                        val dl = MigrationEngine.downloadApk(context, rel) { p -> downloadProgress = p }
+                        downloading = false
+                        if (dl.isSuccess) {
+                            val file = dl.getOrThrow()
+                            val check = MigrationEngine.inspectApkCompatibility(context, file)
+                            compatReport = check
+                            statusMsg = check.summary
+                            if (check.valid && check.sdkCompatible && !check.signatureMismatch && !check.isDowngrade) {
+                                launchApkInstaller(file)
+                            }
+                        } else {
+                            statusMsg = "Download-Fehler: ${dl.exceptionOrNull()?.message}"
+                        }
+                    }
+                }
+            }
+
+            if (rep != null) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = rep.summary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = when {
+                        !rep.valid || !rep.sdkCompatible -> MigratorColors.Red
+                        rep.signatureMismatch || rep.isDowngrade -> MigratorColors.Yellow
+                        else -> MigratorColors.Green
+                    }
+                )
+                if (rep.valid) {
+                    Text(
+                        text = "Paket: ${rep.packageId} · v${rep.versionName} (${rep.versionCode}) · minSdk ${rep.minSdk} · Sig ${rep.certSha256Short}",
+                        fontSize = 11.sp,
+                        color = MigratorColors.Muted
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                if (rep.valid && (rep.signatureMismatch || rep.isDowngrade) && rep.installedConflict != null) {
+                    MBtn(
+                        text = "Konflikt-App (${rep.packageId}) zuerst deinstallieren",
+                        color = MigratorColors.Red,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        uninstallPackage(rep.packageId)
+                    }
+                    Spacer(Modifier.height(6.dp))
+                }
+                if (rep.valid && rep.sdkCompatible) {
+                    MBtn(
+                        text = "APK jetzt installieren (${rep.file.name})",
+                        color = MigratorColors.Green,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        refreshPackages()
+                        launchApkInstaller(rep.file)
                     }
                 }
             }
         }
 
-        // Schritt 4: Wiederherstellen in der neuen App
+        // Schritt 4: Wiederherstellen
         MCard {
-            Text("SCHRITT 4: DATEN IN NEUER VERSION IMPORTIEREN", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = MigratorColors.Accent)
+            Text("SCHRITT 4: DATEN IN NEUER VERSION WIEDERHERSTELLEN", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = MigratorColors.Accent)
             Spacer(Modifier.height(6.dp))
             Text(
-                text = "Öffne nach der Installation das Terminal im neuen Launcher und führe den Restore-Befehl aus — alle Widgets, Layout, Style und Hilfsskripte sind sofort zurück.",
+                text = "Öffne nach der Installation das Terminal im neuen Launcher und führe den Restore-Befehl aus — funktioniert für jede Zielversion.",
                 fontSize = 12.sp,
                 color = MigratorColors.Foreground
             )
@@ -398,8 +545,9 @@ private fun MigratorApp() {
                 MBtn("Restore kopieren", MigratorColors.Green, Modifier.weight(1f)) {
                     copyText("Restore-Befehl", MigrationEngine.CMD_RESTORE_WEB)
                 }
-                MBtn("Neuen Launcher öffnen", MigratorColors.Accent, Modifier.weight(1f)) {
-                    val pkg = if (targetMode == "official") MigrationEngine.PKG_OMALAUNCHER else MigrationEngine.PKG_PROJEKT_LINK
+                MBtn("Ziel-App öffnen", MigratorColors.Accent, Modifier.weight(1f)) {
+                    val pkg = rep?.packageId?.ifBlank { null }
+                        ?: if (targetMode == "projektlink") MigrationEngine.PKG_PROJEKT_LINK else MigrationEngine.PKG_OMALAUNCHER
                     launchPackage(pkg)
                 }
             }
