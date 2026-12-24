@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Left box (Play Store old) -->
+    <path
+        android:fillColor="#1A1E29"
+        android:strokeColor="#E0AF68"
+        android:strokeWidth="3"
+        android:pathData="M20,38 L44,38 Q48,38 48,42 L48,66 Q48,70 44,70 L20,70 Q16,70 16,66 L16,42 Q16,38 20,38 Z" />
+    <!-- Right box (GitHub FOSS new) -->
+    <path
+        android:fillColor="#1A1E29"
+        android:strokeColor="#9ECE6A"
+        android:strokeWidth="3"
+        android:pathData="M64,38 L88,38 Q92,38 92,42 L92,66 Q92,70 88,70 L64,70 Q60,70 60,66 L60,42 Q60,38 64,38 Z" />
+    <!-- Migration arrow -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#7AA2F7"
+        android:strokeWidth="4"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M36,54 L72,54 M62,44 L72,54 L62,64" />
+</vector>

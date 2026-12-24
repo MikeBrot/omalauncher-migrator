@@ -1,0 +1,68 @@
+name: Build Signed Migrator APK
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'android/**'
+      - '.github/workflows/build-apk.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Decode Release Keystore
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_B64" ]; then
+            printf '%s' "$ANDROID_KEYSTORE_B64" | base64 -d > /tmp/omamigrator.p12
+            echo "ANDROID_KEYSTORE_PATH=/tmp/omamigrator.p12" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build Release APK
+        working-directory: android
+        env:
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          gradle assembleRelease --no-daemon --stacktrace
+          cp app/build/outputs/apk/release/app-release.apk ../OmalauncherMigrator-v1.0.0.apk
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: OmalauncherMigrator-APK
+          path: OmalauncherMigrator-v1.0.0.apk
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v1.0.0"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" OmalauncherMigrator-v1.0.0.apk --clobber
+          else
+            gh release create "$TAG" OmalauncherMigrator-v1.0.0.apk \
+              --title "Omalauncher Migrator v1.0.0 (Android APK)" \
+              --notes "Signierte Android-APK zum sicheren Migrieren von Omalauncher Play Store (v1.22) auf die offizielle GitHub Open-Source-Version (SimonSchubert/omalauncher) oder Projekt Link Launcher (MikeBrot/projekt-link): 4-Schritt-Assistent mit Backup-Verifizierung, regulärer Deinstallation, direktem GitHub-Release-Download & Installer sowie Export-/Restore-Skripten."
+          fi

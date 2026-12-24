@@ -1,0 +1,7 @@
+<resources>
+    <style name="Theme.OmalauncherMigrator" parent="android:Theme.Material.NoActionBar">
+        <item name="android:statusBarColor">#11131A</item>
+        <item name="android:navigationBarColor">#11131A</item>
+        <item name="android:windowBackground">#11131A</item>
+    </style>
+</resources>
